@@ -1,0 +1,43 @@
+name: News report (4 times a day)
+
+# 00:05, 06:05, 12:05, 18:05 Israel time (22:05, 04:05, 10:05, 16:05 UTC). The Politix server builds the report
+# of that report hour (once per hour, free) and sends it to Telegram; this job copies it here for the app.
+on:
+  schedule:
+    - cron: '5 22,4,10,16 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SERVER: https://politix-server.onrender.com
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the report on the server and wait for it
+        run: |
+          for i in $(seq 1 35); do
+            s=$(curl -sS --max-time 90 "$SERVER/api/daily-report/ensure" || echo '{}')
+            echo "$s"
+            echo "$s" | grep -q '"status":"ready"' && exit 0
+            sleep 60
+          done
+          exit 1
+      - name: Keep it for the app
+        run: |
+          curl -fsS "$SERVER/api/daily-report.json" -o new.json
+          python3 -c "import json;d=json.load(open('new.json'));assert sum(len(c['items']) for c in d['categories'])>=3"
+          mv new.json daily-report.json
+          git config user.name "politix-report"
+          git config user.email "report@users.noreply.github.com"
+          git add daily-report.json
+          git commit -m "Report $(date -u +%FT%H)" || exit 0
+          git push
